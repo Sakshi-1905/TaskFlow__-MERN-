@@ -3,7 +3,14 @@ import { useEffect, useState } from "react";
 import axios from "axios";
 import "./App.css";
 
-const API_URL = "http://localhost:5000/api/tasks";
+const API_URL =
+  import.meta.env.VITE_API_URL || "http://localhost:5000/api/tasks";
+const MAX_TITLE_LENGTH = 120;
+const MAX_DESCRIPTION_LENGTH = 1000;
+
+function getErrorMessage(error, fallback) {
+  return error.response?.data?.message || fallback;
+}
 
 function App() {
   const [tasks, setTasks] = useState([]);
@@ -15,18 +22,30 @@ function App() {
   const [filter, setFilter] = useState("All");
   const [editingId, setEditingId] = useState(null);
   const [error, setError] = useState("");
-
-  const fetchTasks = async () => {
-    try {
-      const response = await axios.get(API_URL);
-      setTasks(response.data);
-    } catch (err) {
-      setError("Unable to load tasks. Check your backend.");
-    }
-  };
+  const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    fetchTasks();
+    const controller = new AbortController();
+
+    async function loadTasks() {
+      try {
+        const response = await axios.get(API_URL, {
+          signal: controller.signal,
+        });
+        setTasks(response.data);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setError(getErrorMessage(err, "Unable to load tasks. Check your backend."));
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    loadTasks();
+    return () => controller.abort();
   }, []);
 
   const resetForm = () => {
@@ -39,31 +58,49 @@ function App() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const trimmedTitle = title.trim();
 
-    if (!title.trim()) {
+    if (!trimmedTitle) {
       setError("Please enter a task title.");
+      return;
+    }
+
+    if (trimmedTitle.length > MAX_TITLE_LENGTH) {
+      setError(`Task title must be ${MAX_TITLE_LENGTH} characters or fewer.`);
+      return;
+    }
+
+    if (description.length > MAX_DESCRIPTION_LENGTH) {
+      setError(
+        `Task description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer.`
+      );
       return;
     }
 
     try {
       const taskData = {
-        title: title.trim(),
+        title: trimmedTitle,
         description,
         priority,
         dueDate: dueDate || null,
       };
 
       if (editingId) {
-        await axios.put(`${API_URL}/${editingId}`, taskData);
+        const response = await axios.put(`${API_URL}/${editingId}`, taskData);
+        setTasks((currentTasks) =>
+          currentTasks.map((task) =>
+            task._id === editingId ? response.data : task
+          )
+        );
       } else {
-        await axios.post(API_URL, taskData);
+        const response = await axios.post(API_URL, taskData);
+        setTasks((currentTasks) => [response.data, ...currentTasks]);
       }
 
       resetForm();
       setError("");
-      fetchTasks();
     } catch (err) {
-      setError(err.response?.data?.message || "Something went wrong.");
+      setError(getErrorMessage(err, "Unable to save task."));
     }
   };
 
@@ -79,21 +116,28 @@ function App() {
   const handleDelete = async (id) => {
     try {
       await axios.delete(`${API_URL}/${id}`);
-      fetchTasks();
+      setTasks((currentTasks) =>
+        currentTasks.filter((task) => task._id !== id)
+      );
+      setError("");
     } catch (err) {
-      setError("Unable to delete task.");
+      setError(getErrorMessage(err, "Unable to delete task."));
     }
   };
 
   const handleComplete = async (task) => {
     try {
-      await axios.put(`${API_URL}/${task._id}`, {
-        ...task,
+      const response = await axios.put(`${API_URL}/${task._id}`, {
         completed: !task.completed,
       });
-      fetchTasks();
+      setTasks((currentTasks) =>
+        currentTasks.map((currentTask) =>
+          currentTask._id === task._id ? response.data : currentTask
+        )
+      );
+      setError("");
     } catch (err) {
-      setError("Unable to update task.");
+      setError(getErrorMessage(err, "Unable to update task."));
     }
   };
 
@@ -165,13 +209,21 @@ function App() {
               type="text"
               placeholder="What do you need to do?"
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              maxLength={MAX_TITLE_LENGTH}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setError("");
+              }}
             />
 
             <textarea
               placeholder="Add a description (optional)"
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              maxLength={MAX_DESCRIPTION_LENGTH}
+              onChange={(e) => {
+                setDescription(e.target.value);
+                setError("");
+              }}
               rows="3"
             />
 
@@ -180,7 +232,10 @@ function App() {
                 <label>Priority</label>
                 <select
                   value={priority}
-                  onChange={(e) => setPriority(e.target.value)}
+                  onChange={(e) => {
+                    setPriority(e.target.value);
+                    setError("");
+                  }}
                 >
                   <option>Low</option>
                   <option>Medium</option>
@@ -193,7 +248,10 @@ function App() {
                 <input
                   type="date"
                   value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
+                  onChange={(e) => {
+                    setDueDate(e.target.value);
+                    setError("");
+                  }}
                 />
               </div>
             </div>
@@ -241,7 +299,9 @@ function App() {
             ))}
           </div>
 
-          {filteredTasks.length === 0 ? (
+          {isLoading ? (
+            <p className="empty">Loading tasks...</p>
+          ) : filteredTasks.length === 0 ? (
             <p className="empty">No tasks found. Add a new task!</p>
           ) : (
             filteredTasks.map((task) => (
